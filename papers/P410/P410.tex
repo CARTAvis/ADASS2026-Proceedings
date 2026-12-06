@@ -79,8 +79,7 @@ The Cube Analysis and Rendering Tool for Astronomy~\citep{comrie_2026_21024044} 
 
 The current implementation of CARTA allocates a single backend to each user. This works well on the desktop and in simple site deployments, but limits our ability to scale effectively to larger images in a high-performance computing environment, as the backend process can only reside on a single node. Launching a separate backend process per image allows us to distribute computation by allocating processes to multiple nodes, using heuristics based on the image size and available resources. Serving each image from an isolated process also limits the impact of hardware or software failures on an individual node.
 
-An extension of this approach would also provide a secure and efficient method for serving files from different locations, such as SKA Regional Centres, allowing users to combine multiple data sources seamlessly in a single frontend environment.
-We present an outline of the architecture changes that have been implemented to support this model in a new CARTA controller software package, currently under development.
+An extension of this approach would also provide a secure and efficient method for serving files from different locations, such as SKA Regional Centres, allowing users to combine multiple data sources seamlessly in a single frontend environment. We present an outline of the architecture changes that have been implemented to support this model in a new CARTA controller software package, currently under development.
 \end{abstract}
 
 % These lines show examples of subject index entries. At this stage these have to commented
@@ -101,64 +100,60 @@ We present an outline of the architecture changes that have been implemented to 
 %\ooindex{CARTA, ascl:2103.031} 
 
 \section{Current CARTA implementation}
+CARTA can be run by a single user on a desktop computer, or in a multi-user environment on a shared server or cluster. It consists of multiple components.
 
-CARTA can be run by a single user on a desktop computer, or in a multi-user environment on a shared server or cluster. It consists of multiple components. The \emph{backend} runs on hardware as near to the data storage as possible, and slices, downsamples, and compresses image data to send to the frontend. The \emph{frontend} runs in the user's browser and requests portions of the data from the backend on demand through a WebSocket connection. It performs rendering tasks that don't require full-resolution data, such as rasterization, colour mapping, and contour rendering.
+The \emph{backend} runs on hardware as near to the data storage as possible, and slices, downsamples, and compresses image data to send to the frontend. The \emph{frontend} runs in the user's browser and requests portions of the data from the backend on demand through a WebSocket connection. It performs rendering tasks that don't require full-resolution data, such as rasterization, colour mapping, and contour rendering.
 
 The \emph{controller} is only used in multi-user deployments. It authenticates users, spawns backend processes as those users so that they have the appropriate filesystem access permissions, serves the frontend, and proxies messages bidirectionally between the frontend and backend. It also stores persistent user data in a database and manages workspace sharing.
 
 On the desktop, the controller is not used. The backend's basic HTTP server takes over some of the controller's functions, but does not support workspace sharing features.
 
-Two flexible scripting interfaces allow CARTA to be automated.
+Two flexible scripting interfaces allow CARTA to be automated. The backend relays requests from its HTTP scripting API to the frontend.
 
 \section{New controller implementation}
-
-The current controller is written in TypeScript and executed in Node.js. A full reimplementation is currently being written in Go, a compiled language. This will improve the controller's execution speed, and simplify packaging and distribution. Additionally, while TypeScript development is dependent on an ecosystem of third-party packages that is vulnerable to security breaches, Go has a strong standard library, and has concurrency built in as a first-class language feature.
+The current controller is written in TypeScript and executed in Node.js. We are fully reimplementing it in Go, a compiled language. This will both improve its execution speed and greatly simplify packaging and distribution. Additionally, while TypeScript development is dependent on an ecosystem of third-party packages that is vulnerable to security breaches, Go has a strong standard library, and has concurrency built in as a first-class language feature.
 
 We are also migrating the controller's database from MongoDB to PostgreSQL. Our data does not particularly benefit from a non-relational database -- MongoDB was previously selected for its JSON support, but PostgreSQL now has a native JSON type. It is also easy to switch between different SQL implementations.
 
 While the old controller is a monolithic application, the new controller will be split into multiple separate services: the main controller, a process spawner, and possibly an authenticator. This design reduces the complexity and dependency requirements of each component, and makes it possible to omit optional components from some deployments. Authentication methods could be split further into plugins.
 
-We ultimately plan to deploy a custom controller configuration on the desktop, replacing the backend's HTTP server. This would eliminate code duplication and simplify the backend. User data could be saved to SQLite, a lightweight SQL variant.
+We ultimately plan to deploy a custom controller configuration on the desktop, replacing the backend's HTTP server. This will eliminate code duplication and simplify the backend. User data could be saved to SQLite, a lightweight SQL variant.
 
 \section{Multi-backend mode}
-
 In our current implementation, a single backend process may have multiple sessions connected with multiple images open per session, and may be performing multiple concurrent reads per image -- for example, to fetch raster tiles and spatial or spectral profile data at the same time. This introduces a performance limitation: HDF5 does not support concurrent reads from multiple threads, even of different files. The thread-safe build of the library uses a global lock that only allows access to one thread at a time. Additionally, ensuring thread-safe access to shared objects throughout the backend code adds implementation complexity and impacts speed, and an error produced by one image could crash multiple unrelated sessions.
 
-As the first step towards a more distributed architecture, we plan to use one dedicated backend per image. The controller would spawn and destroy backends on demand, and route messages from the frontend to the appropriate backend by file ID. A shared backend with no images open could be used to produce directory listings and file metadata for the file browser. Region coordinate transformations for spatial matching will be moved from from the backend into the frontend, so that the backend does not require access to metadata of images open in other backends.
+As the first step towards a more distributed architecture, we plan to use one dedicated backend per image. The controller will spawn and destroy backends on demand, and route messages from the frontend to the appropriate backend by file ID. A shared backend with no images open will be used to produce directory listings and file metadata for the file browser. Region coordinate transformations for spatial matching will be moved from from the backend into the frontend, so that the backend does not require access to metadata of images open in other backends.
 
-This change would enable true concurrent reads from HDF5 files open in different backend process. The backend could be refactored and simplified as unneeded functionality is removed, and errors would be localised to single images, which would make the system more resilient. A controller in a cluster environment could allocate backends to different nodes or different regions or zones within a site, depending on resource requirements and proximity of data storage. Data for the same image could be read from copies in multiple locations.
+This change will enable true concurrent reads from HDF5 files open in different backend processes, and allow the backend to be refactored and simplified as unneeded functionality is removed. Errors will be contained within individual images, which will make the system more resilient. A controller in a cluster environment could allocate backends to different nodes or different regions or zones within a site, depending on resource requirements and proximity of data storage. Data for the same image could be read from copies in multiple locations.
 
-We may extend this approach to spawn multiple backends per image, eliminating all multi-threaded reads within one backend process.
+We eventually hope to extend this approach to spawn multiple backends per image, and eliminate all multi-threaded reads within one backend process.
 
 \section{Multi-site support}
-
-\articlefigure[width=\textwidth]{P410_f1}{P410_f1}{Components of a multi-site deployment. The primary controller connects to the secondary site's controller the first time it is needed, and reuses that connection afterwards. The secondary controller starts its own backends and becomes an additional step in the proxy chain. Thick lines are WebSocket connections.}
-
 Distributed systems such as the SKA Regional Centres (SRCs) hold data at multiple sites, and will need a way to serve CARTA users efficiently across them. Performance depends on keeping the backend as close to the data as possible: it reads full-resolution data, and sends only compressed, downsampled subsets to the frontend.
 
-Currently it isn't possible for a user to open images stored at different sites in a single CARTA session. Browser windows with separate per-site sessions could be displayed side by side, but the ability to integrate the images is limited.
+\articlefigure[width=\textwidth]{P410_f1}{multisite}{Components of a multi-site deployment. Thick lines indicate WebSocket connections. The primary controller connects to the secondary site's controller the first time that it is needed, and reuses the connection afterwards. The secondary controller starts its own backends and becomes an additional step in the proxy chain.}
 
-Our proposed approach is for the user to connect to a single primary controller, which connects to the controller at a secondary site as needed. Each secondary controller would spawn backends at its own site, next to the data, and relay communications between them and the primary controller.
+It currently isn't possible for a user to open images stored at multiple different sites in a single CARTA session. Browser windows with separate per-site sessions can be displayed side by side, but options for exchanging data between them are limited -- although scripting may provide a workaround for some simple tasks. Native multi-site support would allow features such as spatial or spectral matching to be used on any combination of images, regardless of where they are located.
+
+Our proposed approach is for the user to connect to a single primary controller, which connects to controllers at secondary sites as needed. Each secondary controller will spawn backends at its own site, next to the data, and relay communications between them and the primary controller (see Figure~\ref{multisite}).
 
 SRCs are connected to each other by high-bandwidth links, far faster than a user's connection to a remote site. Coordinating data streams in a single controller is simpler than relying on the frontend to manage connections to multiple separate controllers.
 
 We also aim to support a hybrid deployment mode in which a desktop user could connect their local CARTA installation to a remote controller, combining local and remote files in a single session.
 
 \section{Authentication and authorization}
+The current CARTA controller supports PAM, LDAP, Google, and OIDC authentication. It was designed to enable a user to access a single site through an interactive web browser session. A long-lived refresh token is used to retrieve short-lived access tokens, for use as bearer tokens. Support for non-interactive access to the scripting API was added later, and at present is incompatible with OIDC authentication.
 
-The current CARTA controller supports PAM, LDAP, Google, and OIDC authentication. It was designed to enable a user to access a single site through an interactive web browser session. A long-lived refresh token is used to retrieve short-lived access tokens, for use as bearer tokens. Support for non-interactive access to the scripting API was only added later, and at present is incompatible with OIDC authentication.
+In our revised approach, scripting API access will be more deeply integrated, and support all authentication methods, including OIDC. A user will be able to authorize a non-interactive process such as the Python wrapper to authenticate with the controller using a keypair and request access tokens.
 
-In our revised approach, scripting API access is more deeply integrated, and supported by all authentication methods, including OIDC. A user will be able to authorize a non-interactive process such as the Python wrapper to authenticate with the controller using a keypair and request access tokens.
-
-Registered public claims~\citep{jones_2020_rfc8693} allows for the issuance of scope-limited tokens, and token delegation. This will enable direct communication between multiple remote sites during certain tasks, eliminating the need to route all communications through the user, and thus shifting traffic from the user's connection to the high-bandwidth links between large-scale computing facilities.
+Registered public claims~\citep{jones_2020_rfc8693} allow for the issuance of scope-limited tokens, and token delegation. This will enable direct communication between multiple remote sites during certain tasks, eliminating the need to route all communications through the user, and thus shift traffic from the user's connection to the high-bandwidth links between large-scale computing facilities.
 
 \section{Scripting interfaces}
-
 The user can execute JavaScript snippets in the browser to control elements of the frontend -- this interface is intended for interactive use. A Python library focusing on non-interactive workflows is also available. Python scripts can send serialized requests to an HTTP API in the backend, which relays them to the frontend. In site deployments, the controller acts as a proxy between the script and the backend.
 
-We plan to streamline the Python interface by moving the HTTP API to the controller, which will also be available on the desktop. The controller will relay scripting requests to the frontend through a WebSocket connection. This model will be simpler to integrate with multi-backend mode and eventually with multiple sites.
+We plan to streamline the Python interface by moving the HTTP API to the controller, which will also be available on the desktop. The controller will relay scripting requests directly to the frontend through a WebSocket connection. This model will be simpler to integrate with multi-backend mode and eventually with multiple sites.
 
-\acknowledgements This article is dedicated to the memory of Professor Rob Simmonds, who sadly passed away in July 2026. He was instrumental in the development of this work. We also acknowledge the use of the ilifu cloud computing facility~\footnote{\url{https://www.ilifu.ac.za}}.
+\acknowledgements This article is dedicated to the memory of Professor Rob Simmonds, who sadly passed away in July 2026. He was instrumental in the development of this work. We also acknowledge the use of the ilifu cloud computing facility\footnote{\url{https://www.ilifu.ac.za}}.
 
 
 \bibliography{P410}  % For BibTex
